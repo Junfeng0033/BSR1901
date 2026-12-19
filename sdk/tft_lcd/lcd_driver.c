@@ -9,6 +9,8 @@
 
 #include "lcd_config.h"
 
+#include "bsr1901.h"
+
 
 
 /******************************************************************************************************
@@ -55,6 +57,20 @@ void delay_ms(unsigned int delay_val)
 		delay_1ms();
     }
 }
+
+
+
+
+#if 0
+
+static void delay_ms_tick(uint32_t ms)
+{
+    uint32_t start = Get_SysTick();
+    while ((uint32_t)(Get_SysTick() - start) < ms) { }
+}
+
+#endif
+
 
 
 

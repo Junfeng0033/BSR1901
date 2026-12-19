@@ -419,6 +419,52 @@ void Uart_16550_Initialise(HAL_UART_ID_T id,uint32 baud_rate, uint16 uart_settin
 
 
 
+/*------------------------------------------------------------------------------
+ * UART register helpers
+ *------------------------------------------------------------------------------*/
+static volatile uint32 *uart_reg_base(HAL_UART_ID_T id)
+{
+    if (id == HAL_UART_0) return (volatile uint32 *)GECKO_AHB_UART_0_BASE;
+    if (id == HAL_UART_1) return (volatile uint32 *)GECKO_AHB_UART_1_BASE;
+    if (id == HAL_UART_2) return (volatile uint32 *)GECKO_AHB_UART_2_BASE;
+    return (volatile uint32 *)0;
+}
+
+/*
+ * Program the baud-rate divisor.
+ *   divisor : integer part (DLL/DLH); one bclk = divisor sclk periods
+ *   adjust  : fractional trim written to DL2 (divsr_adjust)
+ * LCR is left with DLAB cleared.
+ */
+static void uart_program_divisor(volatile uint32 *base, uint32 divisor, uint8 adjust)
+{
+    uint32 lcr = base[GECKO_UART_LCR / 4];
+
+    base[GECKO_UART_LCR / 4] = lcr | GECKO_LCR_DLAB;    /* DLAB = 1 */
+    base[XR7_HCIT_DLL / 4]   = divisor & 0xFF;          /* DLL */
+    base[XR7_HCIT_DLH / 4]   = (divisor >> 8) & 0xFF;   /* DLH */
+    base[XR7_HCIT_DL2 / 4]   = adjust;                  /* fractional trim */
+    base[GECKO_UART_LCR / 4] = lcr & ~GECKO_LCR_DLAB;   /* DLAB = 0 */
+}
+
+#if 1
+
+/* Enable/disable the hardware auto-baudrate detector (MCR bit7). */
+void Gecko_Uart_Set_AutoBaudRate_Enable(HAL_UART_ID_T id, BOOL enable)
+{
+    volatile uint32 *base = uart_reg_base(id);
+
+    if (base == 0)
+        return;
+
+    if (enable)
+        base[GECKO_UART_MCR / 4] |=  XR7_MCR_AUTODETECTBAUDRATE;
+    else
+        base[GECKO_UART_MCR / 4] &= ~XR7_MCR_AUTODETECTBAUDRATE;
+}
+
+#else
+
 void Gecko_Uart_Set_AutoBaudRate_Enable(BOOL enable)
 {
     if(enable)
@@ -430,7 +476,145 @@ void Gecko_Uart_Set_AutoBaudRate_Enable(BOOL enable)
         HWreg_UART_0_SET_REG(GECKO_UART_MCR, HWreg_UART_0_GET_REG(GECKO_UART_MCR) & ~XR7_MCR_AUTODETECTBAUDRATE);
     }
 }
+#endif
 
+
+
+/*
+ * Configure the detection window from the expected baud-rate range.
+ *
+ * The detector accepts a start bit whose measured width (in sclk cycles)
+ * satisfies:   7 <= count <= 4*div_real + 3
+ * where count = sclk_freq / baud and, with clk_p = 0,
+ *       dl_slow[15:1] = div_real  ->  dl_slow = div_real << 1
+ *
+ * Call this before Gecko_Uart_AutoBaudRate_Detect() when the probe rate is
+ * outside the default window (0x20 -> div_real = 16, roughly 0.75..7 Mbaud
+ * for a 50 MHz sclk).
+ */
+void Gecko_Uart_Set_AutoBaudRate_Window(HAL_UART_ID_T id, uint32 min_baud, uint32 max_baud)
+{
+    volatile uint32 *base = uart_reg_base(id);
+    uint32 sclk_freq = UART_AUTOBAUD_SCLK_HZ;
+    uint32 count_max;
+    uint32 div_real;
+    uint32 dl_val;
+
+    if (base == 0 || min_baud == 0 || max_baud == 0 || max_baud < min_baud)
+        return;
+
+    count_max = sclk_freq / min_baud;      /* widest start bit to accept */
+    div_real  = (count_max + 3) / 4;       /* count <= 4*div_real + 3 */
+    if (div_real < 4)
+        div_real = 4;
+    if (div_real > 0x7FFF)
+        div_real = 0x7FFF;
+
+    dl_val = div_real << 1;                /* clk_p = 0 */
+
+    base[GECKO_UART_DL_SLOW / 4]  = dl_val;
+    base[GECKO_UART_DL_FAST / 4]  = dl_val;
+    base[GECKO_UART_DL_FAST2 / 4] = dl_val;
+}
+
+
+
+/*==============================================================================
+ * Auto-baudrate Detection
+ *==============================================================================
+ * Flow:
+ *   1. 8N1 + 8x oversampling, DLL = 2 so bclk runs during detection.
+ *   2. Program the detection window (dl_slow/dl_fast/dl_fast2).
+ *   3. Flush FIFOs so probe bytes do not leak into the data path.
+ *   4. Enable auto_det (MCR bit7), loopback OFF.
+ *   5. Wait until DET_2ND (count_real is valid at DET_2ND).
+ *   6. Read count_real BEFORE disabling auto_det: clr_det clears it.
+ *   7. Disable auto_det.
+ *   8. Restore normal mode: divisor = count_real / 8 (8x oversampling),
+ *      fractional part trimmed through DL2.
+ *
+ * Notes:
+ *   - count_real is measured in sclk cycles, so the divisor is independent
+ *     of the actual sclk frequency; UART_AUTOBAUD_SCLK_HZ is only used to
+ *     report the detected baud rate.
+ *   - Probe bytes should contain several falling edges (0x55 / 0xFF).
+ *============================================================================*/
+uint32 Gecko_Uart_AutoBaudRate_Detect(HAL_UART_ID_T id, uint32 *detected_baud_rate)
+{
+    volatile uint32 *base = uart_reg_base(id);
+    uint32 det;
+    uint32 det_stat;
+    uint32 count_real;
+    uint32 divisor;
+    uint32 rem;
+    uint32 adjust;
+    uint32 timeout = UART_AUTOBAUD_TIMEOUT;
+
+    if (base == 0 || detected_baud_rate == 0)
+        return 0xE;// return error here
+
+    *detected_baud_rate = 0;
+
+    /* Step 1: keep 8N1/8x, clear DLAB, load DLL = 2 for detection bclk */
+    base[GECKO_UART_LCR / 4] = (base[GECKO_UART_LCR / 4] & ~GECKO_LCR_DLAB)
+                               | GECKO_LCR_8DIV;
+    uart_program_divisor(base, UART_AUTOBAUD_DLL_VALUE, 0);
+
+    /* Step 2: detection window */
+    base[GECKO_UART_DL_SLOW / 4]  = UART_AUTOBAUD_DL_SLOW_VALUE;
+    base[GECKO_UART_DL_FAST / 4]  = UART_AUTOBAUD_DL_FAST_VALUE;
+    base[GECKO_UART_DL_FAST2 / 4] = UART_AUTOBAUD_DL_FAST2_VALUE;
+
+    /* Step 3: flush both FIFOs */
+    base[GECKO_UART_FCR / 4] = GECKO_FCR_ENABLE
+                             | GECKO_FCR_RX_FIFO_RESET
+                             | GECKO_FCR_TX_FIFO_RESET;
+
+    /* Step 4: enable auto-detect (loopback must stay disabled) */
+    base[GECKO_UART_MCR / 4] &= ~XR7_MCR_LOOP;
+    Gecko_Uart_Set_AutoBaudRate_Enable(id, TRUE);
+
+    /* Step 5: wait for DET_2ND (count_real already valid) */
+    det      = 0;
+    det_stat = UART_DET_STAT_IDLE;
+    while (timeout-- > 0)
+    {
+        det      = base[GECKO_UART_DET_RESULT / 4];
+        det_stat = (det & UART_DET_STAT_MASK) >> UART_DET_STAT_SHIFT;
+        if (det_stat >= UART_DET_STAT_DET_2ND)
+            break;
+    }
+
+    /* Step 6: latch the result BEFORE disabling auto-detect */
+    count_real = det & UART_COUNT_REAL_MASK;
+
+    /* Step 7: disable auto-detect (this triggers clr_det) */
+    Gecko_Uart_Set_AutoBaudRate_Enable(id, FALSE);
+
+    if (det_stat < UART_DET_STAT_DET_2ND || count_real == 0)
+        return (det_stat < UART_DET_STAT_DET_2ND) ? 1 : 2;
+
+    /* Step 8: normal mode. In 8x mode a bit is 8 bclk periods, so
+     * divisor = count_real / 8; DL2 trims the two adjustable bclk slots. */
+    divisor = count_real >> 3;
+    rem     = count_real & 0x7;
+    /* DL2[7:4] and DL2[3:0] each trim one bclk slot, so splitting the
+     * remainder across the two nibbles adds exactly "rem" sclk per bit. */
+    adjust  = ((rem >> 1) << 4) | (rem - (rem >> 1));
+
+    if (divisor == 0)
+        return 2;
+
+    uart_program_divisor(base, divisor, (uint8)adjust);
+
+    /* Drop the probe bytes captured during detection */
+    base[GECKO_UART_FCR / 4] = GECKO_FCR_ENABLE
+                             | GECKO_FCR_RX_FIFO_RESET
+                             | GECKO_FCR_TX_FIFO_RESET;
+
+    *detected_baud_rate = UART_AUTOBAUD_SCLK_HZ / count_real;
+    return 0;   /* success */
+}
 
 
 
@@ -786,6 +970,39 @@ void Gecko_Uart2_Send_Char(char s)
 
 
 
+#if 1
+
+/*
+ * Send DataLen bytes through THR.
+ *
+ * The TX FIFO is not necessarily 4 deep (UART1 uses a much larger FIFO), so
+ * throttle on LSR.THRE instead of writing a fixed number of bytes; the whole
+ * DataLen is always transmitted.
+ */
+void Gecko_Uart_Tx_Data(HAL_UART_ID_T id,uint8 *pData, uint16 DataLen)
+{
+    volatile uint32 *base = uart_reg_base(id);
+    uint16 i;
+
+    if (base == 0 || pData == 0)
+        return;
+
+    for (i = 0; i < DataLen; i++)
+    {
+        while (!(base[GECKO_UART_LSR / 4] & GECKO_LSR_THRE))
+        {
+        }
+        base[GECKO_UART_RBRTHR / 4] = pData[i];
+    }
+
+    while (!(base[GECKO_UART_LSR / 4] & GECKO_LSR_TEMT))
+    {
+    }
+}
+
+
+
+#else 
 //uart fifo depth is 4,  check tx_count before writing fifo 
 void Gecko_Uart_Tx_Data(HAL_UART_ID_T id,uint8 *pData, uint16 DataLen)
 {
@@ -977,6 +1194,7 @@ void Gecko_Uart_Tx_Data(HAL_UART_ID_T id,uint8 *pData, uint16 DataLen)
 }
 
 
+#endif
 
 
 

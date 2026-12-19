@@ -15,9 +15,9 @@ ENBLINK = 1  # Closing
 DEBLINK = 2  # Opening
 
 # --- Blink Types ---
-BLINK_NATURAL = 0   # ×ÔÈ»Õ£ÑÛ£ººÏÑÛ¿ìÕöÑÛÂı
-BLINK_QUICK = 1     # ¿ìËÙÕ£ÑÛ£ºÏñ±»Ê²Ã´¶«Î÷¾ªµ½
-BLINK_SLOW = 2      # »ºÂıÕ£ÑÛ£ºÆ£ÀÍ/À§¾ë
+BLINK_NATURAL = 0   # è‡ªç„¶çœ¨çœ¼ï¼šåˆçœ¼å¿«ççœ¼æ…¢
+BLINK_QUICK = 1     # å¿«é€Ÿçœ¨çœ¼ï¼šåƒè¢«ä»€ä¹ˆä¸œè¥¿æƒŠåˆ°
+BLINK_SLOW = 2      # ç¼“æ…¢çœ¨çœ¼ï¼šç–²åŠ³/å›°å€¦
 
 class EyeBlink:
     def __init__(self):
@@ -95,7 +95,7 @@ class EyeBlink:
                     self.next_blink_interval = self._get_interval()
 
     def _ease_value(self, t):
-        """ÕıÏÒÆ½»¬»º¶¯£ºÏÈÂıºó¿ìÔÙÂı£¬¸ü×ÔÈ»"""
+        """æ­£å¼¦å¹³æ»‘ç¼“åŠ¨ï¼šå…ˆæ…¢åå¿«å†æ…¢ï¼Œæ›´è‡ªç„¶"""
         return -(math.cos(math.pi * t) - 1) / 2
 
     def get_progress(self, current_time_us):
@@ -283,7 +283,7 @@ class BlinkSimulator:
             # Extend beyond eye corners to fully cover sclera at the edges
             u_lid_pts = []
             steps = 60
-            lid_extend = 10  # ÑÛ½ÇÕıºÃÔÚÆÁÄ»±ß½ç (center_x=120, eye_w=220 ¡ú ±ß½çÔÚ0ºÍ240)
+            lid_extend = 10  # çœ¼è§’æ­£å¥½åœ¨å±å¹•è¾¹ç•Œ (center_x=120, eye_w=220 â†’ è¾¹ç•Œåœ¨0å’Œ240)
             for i in range(steps + 1):
                 t = i / steps
                 x = self.center_x - self.eye_w//2 - lid_extend + (self.eye_w + 2*lid_extend) * t

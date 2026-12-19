@@ -132,6 +132,40 @@ static uint16 uart_rx_length;
 #define XR7_HCIT_DLH            	0x04 /* Divisor latch high register */
 #define XR7_HCIT_DL2            	0x28 /* Baud Rate adjust register */
 
+/* Auto-baudrate detection registers (APB offset = reg_addr << 2) */
+#define GECKO_UART_DL_SLOW      0x40   /* reg 0x10: dl_slow[15:1] -> div_real */
+#define GECKO_UART_DL_FAST      0x44   /* reg 0x11: dl_fast[15:1] -> div_real (after DET_1ST) */
+#define GECKO_UART_DL_FAST2     0x50   /* reg 0x14: dl_fast2[15:1] -> div_real */
+#define GECKO_UART_DET_RESULT   0x3C   /* reg 0x0F: [21:20]=det_stat, [19:0]=count_real */
+
+/* det_stat values in GECKO_UART_DET_RESULT bit[21:20] */
+#define UART_DET_STAT_IDLE      0x00
+#define UART_DET_STAT_DET_1ST   0x01
+#define UART_DET_STAT_DET_2ND   0x02
+#define UART_DET_STAT_DET_END   0x03
+
+#define UART_DET_STAT_SHIFT     20
+#define UART_DET_STAT_MASK      (0x3 << UART_DET_STAT_SHIFT)
+#define UART_COUNT_REAL_MASK    0xFFFFF
+
+/* Auto-baudrate detection configuration values (verified by TB simulation) */
+#define UART_AUTOBAUD_DLL_VALUE     0x02   /* divisor=2, bclk every 2 sclk */
+#define UART_AUTOBAUD_DL_SLOW_VALUE 0x20   /* div_real=16 (clk_p=0) */
+#define UART_AUTOBAUD_DL_FAST_VALUE 0x20   /* div_real=16 (clk_p=0) */
+#define UART_AUTOBAUD_DL_FAST2_VALUE 0x20  /* div_real=16 (clk_p=0) */
+
+/* UART serial clock feeding the baud generator. Override this define in the
+ * platform configuration when the UART sclk is not HCI_clock_frequency.
+ * (For the simulation testbench sclk = 50 MHz.) */
+#ifndef UART_AUTOBAUD_SCLK_HZ
+#define UART_AUTOBAUD_SCLK_HZ       (HCI_clock_frequency)
+#endif
+
+/* Polling timeout for auto-baudrate detection. */
+#ifndef UART_AUTOBAUD_TIMEOUT
+#define UART_AUTOBAUD_TIMEOUT       200000u
+#endif
+
 
 
 
@@ -490,6 +524,9 @@ void bsr1901_product_information(void);
 //void Gecko_16550_Tx_Char_Polled(volatile uint8 **buf, volatile uint32 *length, uint8 flag);
 void Gecko_16550_DMA_Tx_Char(uint16 *pData, uint16 DataLen);
 
+void Gecko_Uart_Set_AutoBaudRate_Enable(HAL_UART_ID_T id, BOOL enable);
+void Gecko_Uart_Set_AutoBaudRate_Window(HAL_UART_ID_T id, uint32 min_baud, uint32 max_baud);
+uint32 Gecko_Uart_AutoBaudRate_Detect(HAL_UART_ID_T id, uint32 *detected_baud_rate);
 
 
 

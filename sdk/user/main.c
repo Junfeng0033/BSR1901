@@ -157,6 +157,7 @@ int main (void)
 	
   delay_1us(8000);
 	
+  //BSR1901_FireEye_Demo();
 
   //EnterDeepSleepMode();
 	
@@ -165,7 +166,7 @@ int main (void)
 //  Gui_ProgressBar(50, 100, 150, 20, 60, BLACK, GREEN, GRAY1);
 //  while(1);
 
-//	Gui_RingProgress(80,80,35,6,55,BLUE,GREEN);
+	//Gui_RingProgress(80,80,35,6,55,BLUE,GREEN);
 //	//Gui_RingProgress(80,80,35,6,100,GRAY1,GREEN);
 //  while(1);
 	
@@ -323,6 +324,29 @@ int main (void)
 
 
 
+#if 0
+{
+
+    uint32 baud = 0;
+    uint32 ret  = 0xFF;
+    uint8  buf[] = "Hello UART AutoBaud\r\n";
+    uint16 len   = sizeof(buf);
+	
+    /* Optional: if the target baud rate range is wide, set the detection window first(the default 0x20 is only suitable for high baud rates) */
+    //Gecko_Uart_Set_AutoBaudRate_Window(HAL_UART_1, 9600, 115200);
+	
+	
+    ret  = Gecko_Uart_AutoBaudRate_Detect(HAL_UART_1, &baud);
+    if (ret == 0)
+    {
+        /* At this point, baud has been converted,
+           and DLL/DLH/DL2 have been written back exactly according to count_real,
+           so normal TX/RX can proceed directly.
+        */
+        Gecko_Uart_Tx_Data(HAL_UART_1, buf, len);
+    }
+}
+#endif
 
 /************************i2c configure***************************************/
 
